@@ -1,0 +1,26 @@
+# 德州扑克 CLI AI 项目依赖
+# ===========================
+
+# CLI 渲染 - 终端富文本输出
+rich>=13.7.0
+
+# 数据模型校验 - Pydantic V2
+pydantic>=2.5.0
+
+# 环境变量加载 - 从 .env 文件读取配置
+python-dotenv>=1.0.0
+
+# OpenAI Compatible LLM 调用 - 支持 OpenAI 及兼容接口
+openai>=1.12.0
+
+# Anthropic Claude 调用 - Claude 系列模型接入
+anthropic>=0.18.0
+
+# 属性测试 - 基于 Hypothesis 的属性测试框架
+hypothesis>=6.92.0
+
+# 单元测试 - pytest 测试框架
+pytest>=7.4.0
+
+# 文件锁 - 存档系统并发安全
+filelock>=3.13.0
