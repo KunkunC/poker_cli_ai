@@ -83,6 +83,7 @@ def estimate_hand_strength_mc(
     hole_cards: list[str],
     community_cards: list[str],
     n_samples: int = 200,
+    n_opponents: int = 1,
 ) -> float:
     """使用蒙特卡洛模拟估算手牌胜率。
 
@@ -92,6 +93,7 @@ def estimate_hand_strength_mc(
         hole_cards: 本家底牌编码
         community_cards: 已发公共牌编码
         n_samples: 采样次数
+        n_opponents: 活跃对手数量
 
     Returns:
         0.0 ~ 1.0 的胜率估算
@@ -117,16 +119,24 @@ def estimate_hand_strength_mc(
         sim_comm = comm_cards + deck[idx:idx + need]
         idx += need
 
-        # 模拟一个对手
-        opp_hole = deck[idx:idx + 2]
-        idx += 2
-
+        # 模拟多个对手
         my_rank = evaluate_best_hand(my_cards, sim_comm)
-        opp_rank = evaluate_best_hand(opp_hole, sim_comm)
+        beat_all = True
+        tie_all = True
+        for _ in range(n_opponents):
+            opp_hole = deck[idx:idx + 2]
+            idx += 2
+            opp_rank = evaluate_best_hand(opp_hole, sim_comm)
+            if my_rank < opp_rank:
+                beat_all = False
+                tie_all = False
+                break
+            elif my_rank > opp_rank:
+                tie_all = False
 
-        if my_rank > opp_rank:
+        if beat_all and not tie_all:
             wins += 1
-        elif my_rank == opp_rank:
+        elif beat_all and tie_all:
             ties += 1
 
     return (wins + ties * 0.5) / max(1, n_samples)
@@ -189,10 +199,15 @@ class RuleAgent(PlayerAgent):
         if not visible_state.community_cards:
             strength = get_preflop_strength(visible_state.own_hole_cards)
         else:
+            n_opponents = sum(
+                1 for p in visible_state.players
+                if p.player_id != self.player_id and p.status == "active"
+            )
             strength = estimate_hand_strength_mc(
                 visible_state.own_hole_cards,
                 visible_state.community_cards,
                 self.samples,
+                n_opponents=max(1, n_opponents),
             )
 
         call_amount = visible_state.call_amount

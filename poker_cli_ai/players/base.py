@@ -30,12 +30,21 @@ class PlayerAgent(ABC):
 
     @abstractmethod
     def decide(self, visible_state: VisibleGameState) -> PlayerAction:
-        """根据当前可见游戏状态做出决策。
-
-        Args:
-            visible_state: 当前玩家视角的游戏状态
-
-        Returns:
-            PlayerAction 对象，action 必须在 visible_state.legal_actions 中
-        """
+        """根据当前可见游戏状态做出决策。"""
         ...
+
+    def decide_with_display(self, visible_state: VisibleGameState,
+                            console=None, thinking_config=None) -> PlayerAction:
+        """带思考动画的决策包装。人类玩家直接调用 decide()。"""
+        if self.agent_type == "human" or console is None:
+            return self.decide(visible_state)
+
+        if thinking_config and not thinking_config.enabled:
+            return self.decide(visible_state)
+
+        from poker_cli_ai.cli.thinking import ThinkingDisplay
+        min_delay = thinking_config.min_delay if thinking_config else 0.8
+        with ThinkingDisplay(self.name, self.agent_type, console, min_delay) as display:
+            action = self.decide(visible_state)
+            display.show_decision(action.action, action.amount, action.reason or "")
+        return action

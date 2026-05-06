@@ -17,7 +17,8 @@
 
 from __future__ import annotations
 
-from rich.console import Console
+from rich.console import Console, Group
+from rich.live import Live
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -28,10 +29,10 @@ from poker_cli_ai.storage.models import HandRecord
 
 # 花色颜色映射
 SUIT_COLORS: dict[str, str] = {
-    "S": "bright_white",  # ♠
-    "H": "red1",          # ♥
-    "D": "red1",          # ♦
-    "C": "bright_white",  # ♣
+    "S": "bold bright_white",   # ♠
+    "H": "bold bright_red",     # ♥
+    "D": "bold bright_red",     # ♦
+    "C": "bold bright_white",   # ♣
 }
 
 
@@ -102,6 +103,13 @@ def render_cards_row(card_codes: list[str]) -> str:
     return "\n".join(lines)
 
 
+def _stage_label(stage) -> str:
+    """将 Stage 枚举或字符串统一转为可读标签。"""
+    if hasattr(stage, "value"):
+        return stage.value
+    return str(stage)
+
+
 class Renderer:
     """CLI 渲染器，负责牌桌状态的终端展示。
 
@@ -111,6 +119,20 @@ class Renderer:
 
     def __init__(self, console: Console | None = None) -> None:
         self.console = console or Console()
+        self._live: Live | None = None
+
+    def start_live(self) -> None:
+        """手牌开始时启动 Live 上下文，后续 render_table 原地刷新。"""
+        if self.console.width < 80:
+            return  # 终端宽度不足时降级
+        self._live = Live(console=self.console, refresh_per_second=4, screen=False)
+        self._live.start()
+
+    def stop_live(self) -> None:
+        """手牌结束时停止 Live 上下文。"""
+        if self._live:
+            self._live.stop()
+            self._live = None
 
     def render_table(self, snapshot: dict) -> None:
         """渲染牌桌状态。
@@ -125,9 +147,7 @@ class Renderer:
         players = snapshot.get("players", [])
 
         # 标题栏
-        title = f"Hand #{hand_no} | Pot: {pot:,} | Stage: {stage}"
-        self.console.print()
-        self.console.rule(f"[bold bright_blue]{title}[/bold bright_blue]")
+        title = f"Hand #{hand_no} | Pot: {pot:,} | Stage: {_stage_label(stage)}"
 
         # 公共牌
         if community:
@@ -135,9 +155,9 @@ class Renderer:
             for code in community:
                 comm_text.append_text(render_card_text(code))
                 comm_text.append("  ")
-            self.console.print(Panel(comm_text, title="公共牌", border_style="cyan"))
+            comm_panel = Panel(comm_text, title="公共牌", border_style="cyan")
         else:
-            self.console.print(Panel("  （未发牌）", title="公共牌", border_style="dim"))
+            comm_panel = Panel("  （未发牌）", title="公共牌", border_style="dim")
 
         # 玩家列表
         table = Table(show_header=True, header_style="bold cyan", expand=True)
@@ -162,11 +182,11 @@ class Renderer:
             status = p.get("status", "active")
             name = p.get("name", "")
             if status == "folded":
-                style = "dim"
+                style = "dim grey50"
             elif status == "all_in":
-                style = "bold yellow"
+                style = "bold bright_yellow"
             else:
-                style = ""
+                style = "bold bright_cyan"
 
             table.add_row(
                 pos,
@@ -177,7 +197,19 @@ class Renderer:
                 style=style,
             )
 
-        self.console.print(table)
+        if self._live:
+            from rich.rule import Rule
+            renderable = Group(
+                Rule(f"[bold bright_blue]{title}[/bold bright_blue]"),
+                comm_panel,
+                table,
+            )
+            self._live.update(renderable)
+        else:
+            self.console.print()
+            self.console.rule(f"[bold bright_blue]{title}[/bold bright_blue]")
+            self.console.print(comm_panel)
+            self.console.print(table)
 
     def render_own_hand(self, player_id: str, hole_cards: list[str]) -> None:
         """渲染本家手牌。
@@ -250,8 +282,9 @@ class Renderer:
                 for code in entry.hole_cards:
                     cards_text.append_text(render_card_text(code))
                     cards_text.append(" ")
+                display_name = entry.name if entry.name else entry.player_id
                 self.console.print(
-                    f"  {entry.player_id}: ", end=""
+                    f"  {display_name}: ", end=""
                 )
                 self.console.print(cards_text, end="")
                 self.console.print(f"  [{entry.hand_category}]")

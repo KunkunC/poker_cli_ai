@@ -53,6 +53,8 @@ class BettingRound:
     current_bet: int = 0
     min_raise: int = 0
     big_blind: int = 10
+    start_index: int = 0
+    bb_player_id: str | None = None
     _action_idx: int = 0
     _actions_since_last_raise: int = 0
     _acted: set[str] = field(default_factory=set)
@@ -61,6 +63,7 @@ class BettingRound:
 
     def __post_init__(self) -> None:
         if not self._round_started:
+            self._action_idx = self.start_index
             self._num_active_at_start = sum(
                 1 for s in self.seats if s.status == PlayerStatus.ACTIVE
             )
@@ -236,6 +239,7 @@ class BettingRound:
         结束条件：
         1. 仅剩 0 或 1 名活跃玩家（其余全部 fold 或 all_in）
         2. 所有活跃玩家都已行动且下注额匹配当前最高注
+        3. Pre-Flop 时 BB 未行动则不结束（BB Option）
 
         Returns:
             True 表示本轮结束
@@ -250,7 +254,18 @@ class BettingRound:
         all_matched = all(s.current_bet == self.current_bet for s in active)
         all_acted = all(s.player_id in self._acted for s in active)
 
-        return all_matched and all_acted
+        if not (all_matched and all_acted):
+            return False
+
+        # BB Option: Pre-Flop 时 BB 未行动过则不结束
+        if self.bb_player_id and self.bb_player_id not in self._acted:
+            bb_seat = next(
+                (s for s in active if s.player_id == self.bb_player_id), None
+            )
+            if bb_seat is not None:
+                return False
+
+        return True
 
     def next_to_act(self) -> PlayerSeat | None:
         """找到下一个需要行动的玩家。

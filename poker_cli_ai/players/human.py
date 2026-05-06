@@ -26,9 +26,11 @@ class HumanAgent(PlayerAgent):
         player_id: str,
         name: str,
         renderer: Renderer | None = None,
+        account_id: str | None = None,
     ) -> None:
         super().__init__(player_id, name, agent_type="human")
         self.renderer = renderer or Renderer()
+        self.account_id = account_id
 
     def decide(self, visible_state: VisibleGameState) -> PlayerAction:
         """通过 CLI 交互获取人类玩家决策。

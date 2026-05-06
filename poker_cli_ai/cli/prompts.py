@@ -253,3 +253,27 @@ def prompt_manage_accounts(store: AccountStore) -> None:
         elif choice == 3:
             console.print("[dim]返回主菜单[/dim]")
             break
+
+
+def prompt_ready(
+    hand_no: int,
+    remaining_hands: int,
+    chip_summary: dict[str, int],
+    console_obj: Console | None = None,
+) -> bool:
+    """局间准备确认。返回 True 继续，False 退出。"""
+    c = console_obj or console
+    c.print()
+    max_chips = max(chip_summary.values()) if chip_summary else 1
+    for name, chips in chip_summary.items():
+        bar_len = int(chips / max_chips * 10)
+        bar = "█" * bar_len + "░" * (10 - bar_len)
+        c.print(f"  {name:<12} [{bar}] {chips:,}")
+    c.print(f"\n  还剩 [bold]{remaining_hands}[/bold] 手牌\n")
+    while True:
+        raw = c.input("  按 [Enter] 开始下一手，或输入 [q] 退出：").strip().lower()
+        if raw in ("", "y", "yes"):
+            return True
+        if raw in ("q", "quit", "exit"):
+            return False
+        c.print("  [dim]请按 Enter 继续或输入 q 退出[/dim]")

@@ -9,6 +9,16 @@ from pydantic import BaseModel, field_validator, model_validator
 
 
 # ──────────────────────────────────────────────
+# AI 思考动画配置
+# ──────────────────────────────────────────────
+class ThinkingConfig(BaseModel):
+    """AI 思考动画配置"""
+    enabled: bool = True
+    min_delay: float = 0.8
+    show_reason: bool = True
+
+
+# ──────────────────────────────────────────────
 # 牌局配置
 # ──────────────────────────────────────────────
 class GameConfig(BaseModel):
@@ -212,6 +222,7 @@ class ShowdownEntry(BaseModel):
     """摊牌时单个玩家的手牌信息"""
 
     player_id: str                                  # 玩家 ID
+    name: str = ""                                  # 玩家显示名称
     hole_cards: list[str]                           # 底牌编码，如 ["AS", "KS"]
     best_hand: list[str]                            # 最佳 5 张牌编码
     hand_category: str                              # 牌型名称，如 "FULL_HOUSE"

@@ -22,6 +22,7 @@ from poker_cli_ai.cli.prompts import (
     prompt_manage_accounts,
     prompt_int,
     prompt_str,
+    prompt_ready,
 )
 from poker_cli_ai.cli.renderer import Renderer
 from poker_cli_ai.engine.deck import Deck
@@ -73,6 +74,7 @@ def _build_players_and_agents(
     account_name: str | None,
     renderer: Renderer,
     llm_info: tuple[str, str, str, str] | None,
+    personas: list[str] | None = None,
 ) -> tuple[list[PlayerInternal], dict]:
     """根据 GameConfig 创建 PlayerInternal 列表和 Agent 字典。
 
@@ -82,6 +84,7 @@ def _build_players_and_agents(
         account_name: 人类玩家名称
         renderer: 渲染器
         llm_info: LLM 配置元组 (provider, model, api_key, base_url)
+        personas: LLM AI 风格列表（按顺序对应每个 LLM AI）
 
     Returns:
         (players, agents) 元组
@@ -100,14 +103,16 @@ def _build_players_and_agents(
             agent_type="human",
             chips=config.initial_chips,
         ))
-        agents[pid] = HumanAgent(player_id=pid, name=name, renderer=renderer)
+        agents[pid] = HumanAgent(player_id=pid, name=name, renderer=renderer, account_id=account_id)
         idx += 1
 
     # LLM AI 玩家
     llm_names = ["Alice", "Bob", "Charlie", "Diana", "Eve", "Frank", "Grace", "Hank"]
+    _personas = personas or []
     for i in range(config.llm_ai_count):
         pid = f"llm_{idx}"
         name = llm_names[i % len(llm_names)] + f"(LLM)"
+        persona = _personas[i] if i < len(_personas) else ""
         players.append(PlayerInternal(
             player_id=pid,
             name=name,
@@ -129,6 +134,7 @@ def _build_players_and_agents(
                 name=name,
                 llm_config=llm_config,
                 fallback=fallback,
+                persona=persona,
             )
         else:
             # 无 API Key，降级为 Rule AI
@@ -223,6 +229,7 @@ def _run_game_loop(
     """
     current_dealer = dealer_index
     last_hand_no = start_hand - 1  # 记录最后完成的手牌编号
+    _prev_chips = {p.player_id: p.chips for p in players}
 
     for hand_no in range(start_hand, config.max_hands + 1):
         # 检查是否仅剩一人有筹码
@@ -255,11 +262,20 @@ def _run_game_loop(
 
         # 更新人类玩家账号余额
         if human_account_id:
-            for p in players:
-                if p.player_id == human_account_id:
-                    # 筹码变化已由 HandEngine 内部处理
-                    # record.chip_result 记录了本手结束后各玩家筹码
-                    break
+            agent = agents.get(human_account_id)
+            aid = getattr(agent, "account_id", None)
+            if aid:
+                chips_before = config.initial_chips if hand_no == start_hand else _prev_chips.get(human_account_id, 0)
+                chips_after = record.chip_result.get(human_account_id, chips_before)
+                delta = chips_after - chips_before
+                if delta != 0:
+                    account_store.update_balance(
+                        account_id=aid,
+                        delta=delta,
+                        game_id=config.game_id,
+                        hand_no=hand_no,
+                    )
+            _prev_chips[human_account_id] = record.chip_result.get(human_account_id, 0)
 
         # 标记筹码归零的玩家为 busted
         for p in players:
@@ -268,6 +284,12 @@ def _run_game_loop(
 
         # 轮转庄家
         current_dealer = HandEngine.rotate_dealer(players, current_dealer)
+
+        # 局间准备确认
+        if hand_no < config.max_hands and _count_active_players(players) > 1:
+            chip_summary = {p.name: p.chips for p in players if p.chips > 0}
+            if not prompt_ready(hand_no, config.max_hands - hand_no, chip_summary, console):
+                break
 
     # 牌局结束，写入 final_result
     total_hands = last_hand_no - start_hand + 1 if last_hand_no >= start_hand else 0
@@ -385,6 +407,33 @@ def cmd_new() -> None:
             model = llm_info[1]
             console.print(f"\n[green]✓ 检测到 LLM: {provider} / {model}[/green]")
 
+    # 3.5 LLM persona 配置
+    personas: list[str] = []
+    if llm_ai_count > 0 and llm_info:
+        PRESET_PERSONAS = [
+            ("tight-aggressive", "紧凶型：只玩强牌，下注凶狠"),
+            ("loose-aggressive", "松凶型：参与多，下注激进"),
+            ("tight-passive", "紧弱型：只玩强牌，倾向跟注"),
+            ("loose-passive", "松弱型：参与多，很少加注"),
+            ("balanced", "均衡型：根据牌力灵活调整"),
+        ]
+        console.print("\n[bold cyan]── LLM AI 风格配置 ──[/bold cyan]")
+        for idx_p, (tag, desc) in enumerate(PRESET_PERSONAS, 1):
+            console.print(f"  [{idx_p}] {tag} — {desc}")
+        console.print(f"  [0] 跳过（全部使用 balanced）")
+
+        for i in range(llm_ai_count):
+            llm_names_preview = ["Alice", "Bob", "Charlie", "Diana", "Eve", "Frank", "Grace", "Hank"]
+            ai_name = llm_names_preview[i % len(llm_names_preview)]
+            choice = prompt_int(
+                f"  {ai_name}(LLM) 的风格（0-{len(PRESET_PERSONAS)}，默认 5）: ",
+                default=5, min_val=0, max_val=len(PRESET_PERSONAS),
+            )
+            if choice == 0:
+                personas.append("")
+            else:
+                personas.append(PRESET_PERSONAS[choice - 1][0])
+
     # 4. 创建 GameConfig
     now = datetime.now(timezone.utc)
     game_id = f"game_{now.strftime('%Y%m%d_%H%M%S')}"
@@ -411,7 +460,7 @@ def cmd_new() -> None:
     renderer = Renderer(console=console)
     players, agents = _build_players_and_agents(
         config, human_account_id, human_account_name,
-        renderer, llm_info,
+        renderer, llm_info, personas=personas,
     )
 
     console.print(f"\n[bold green]✓ 牌局 {game_id} 已创建[/bold green]")
@@ -651,53 +700,65 @@ def cmd_replay(game_id: str) -> None:
         console.print("[yellow]该牌局没有手牌记录[/yellow]")
         return
 
-    renderer = Renderer(console=console)
+    # 构建 player_id -> name 映射
+    name_map: dict[str, str] = {}
+    if state and "players" in state:
+        for p in state["players"]:
+            name_map[p["player_id"]] = p.get("name", p["player_id"])
+
+    def _name(pid: str) -> str:
+        return name_map.get(pid, pid)
+
+    from poker_cli_ai.cli.renderer import render_card_text
+    from rich.text import Text
 
     console.print(f"共 {len(hands)} 手牌，按回车逐手查看...\n")
 
     for i, record in enumerate(hands):
         console.print(f"[bold bright_blue]═══ 第 {record.hand_no} 手 ═══[/bold bright_blue]")
 
-        # 显示基本信息
-        console.print(f"  庄家: {record.dealer_player_id}")
-        console.print(f"  小盲: {record.small_blind_player_id}")
-        console.print(f"  大盲: {record.big_blind_player_id}")
+        # 显示位置信息
+        console.print(
+            f"  庄家: {_name(record.dealer_player_id)}  "
+            f"小盲: {_name(record.small_blind_player_id)}  "
+            f"大盲: {_name(record.big_blind_player_id)}"
+        )
 
-        # 显示公共牌
+        # 显示公共牌（彩色）
         if record.community_cards:
-            from poker_cli_ai.cli.renderer import render_card_text
-            from rich.text import Text
             comm_text = Text("  公共牌: ")
             for code in record.community_cards:
                 comm_text.append_text(render_card_text(code))
-                comm_text.append("  ")
+                comm_text.append(" ")
             console.print(comm_text)
         else:
             console.print("  公共牌: （无）")
 
-        # 显示动作历史
+        # 显示动作历史（使用玩家名称）
         if record.actions:
             console.print("\n  [bold]动作记录：[/bold]")
             for action in record.actions:
                 amt = f" {action.amount:,}" if action.amount is not None else ""
-                src = f" [{action.source}]" if action.source != "human" else ""
-                console.print(f"    {action.player_id}: {action.action}{amt}{src}")
+                console.print(f"    {_name(action.player_id)}: {action.action}{amt}")
 
-        # 显示摊牌
+        # 显示摊牌（底牌彩色渲染）
         if record.showdown:
             console.print("\n  [bold]摊牌：[/bold]")
             for entry in record.showdown:
-                console.print(
-                    f"    {entry.player_id}: "
-                    f"{' '.join(entry.hole_cards)} [{entry.hand_category}]"
-                )
+                name_display = entry.name or _name(entry.player_id)
+                cards_text = Text(f"    {name_display}: ")
+                for code in entry.hole_cards:
+                    cards_text.append_text(render_card_text(code))
+                    cards_text.append(" ")
+                cards_text.append(f"[{entry.hand_category}]")
+                console.print(cards_text)
 
-        # 显示赢家
+        # 显示赢家（使用玩家名称）
         if record.winners:
             console.print()
             for w in record.winners:
                 console.print(
-                    f"  🏆 [bold yellow]{w.player_id}[/bold yellow] "
+                    f"  🏆 [bold yellow]{_name(w.player_id)}[/bold yellow] "
                     f"赢得 [bold green]{w.amount:,}[/bold green]"
                 )
 
@@ -705,7 +766,7 @@ def cmd_replay(game_id: str) -> None:
         if record.chip_result:
             console.print("\n  [bold]筹码状况：[/bold]")
             for pid, chips in record.chip_result.items():
-                console.print(f"    {pid}: {chips:,}")
+                console.print(f"    {_name(pid)}: {chips:,}")
 
         # 等待用户按回车（最后一手不等待）
         if i < len(hands) - 1:

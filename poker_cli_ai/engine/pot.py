@@ -78,7 +78,11 @@ def compute_side_pots(
                 pot_amount += contrib_in_layer
 
         if pot_amount > 0:
-            pots.append(SidePot(amount=pot_amount, eligible_player_ids=eligible))
+            # 边界：如果 eligible 为空（所有人都弃牌），将投入归入最后一个有 eligible 的池
+            if eligible or not pots:
+                pots.append(SidePot(amount=pot_amount, eligible_player_ids=eligible))
+            else:
+                pots[-1].amount += pot_amount
 
         prev_level = level
 

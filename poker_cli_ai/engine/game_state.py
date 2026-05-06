@@ -217,11 +217,12 @@ class HandEngine:
     # 可见状态
     # ──────────────────────────────────────────
 
-    def visible_state_for(self, player_id: str) -> VisibleGameState:
+    def visible_state_for(self, player_id: str, legal_actions: list[str] | None = None) -> VisibleGameState:
         """生成指定玩家视角的可见游戏状态。
 
         Args:
             player_id: 观察者玩家 ID
+            legal_actions: 由调用方注入的合法动作列表
 
         Returns:
             VisibleGameState 对象
@@ -235,14 +236,6 @@ class HandEngine:
         call_amount = max(0, max_bet - viewer.current_bet)
         min_raise_to = max_bet + self.config.big_blind if max_bet > 0 else self.config.big_blind
 
-        # 合法动作（简化版，实际由 BettingRound 计算）
-        legal: list[str] = []
-        if viewer.status == PlayerStatus.ACTIVE:
-            if call_amount == 0:
-                legal = [ActionType.CHECK, ActionType.BET, ActionType.ALL_IN]
-            else:
-                legal = [ActionType.FOLD, ActionType.CALL, ActionType.RAISE, ActionType.ALL_IN]
-
         return VisibleGameState(
             viewer_player_id=player_id,
             stage=self.stage,
@@ -252,7 +245,7 @@ class HandEngine:
             community_cards=[c.to_code() for c in self.community_cards],
             own_hole_cards=[c.to_code() for c in viewer.hole_cards],
             players=[p.to_public_view() for p in self.players],
-            legal_actions=legal,
+            legal_actions=legal_actions or [],
             action_history=list(self.action_history),
             hand_no=self.hand_no,
             big_blind=self.config.big_blind,
@@ -304,52 +297,65 @@ class HandEngine:
                 p.hole_cards = self.deck.draw(HOLE_CARD_COUNT)
 
         # 3. 四轮下注
-        for stage in STAGE_ORDER:
-            self.stage = stage
+        if renderer and hasattr(renderer, 'start_live'):
+            renderer.start_live()
+        try:
+            for stage in STAGE_ORDER:
+                self.stage = stage
 
-            # 发公共牌
-            deal_count = COMMUNITY_DEAL_COUNT[stage]
-            if deal_count > 0:
-                self.community_cards.extend(self.deck.draw(deal_count))
+                # 发公共牌
+                deal_count = COMMUNITY_DEAL_COUNT[stage]
+                if deal_count > 0:
+                    self.community_cards.extend(self.deck.draw(deal_count))
 
-            # 渲染
-            if renderer:
-                renderer.render_table(self._build_snapshot())
+                # 渲染
+                if renderer:
+                    renderer.render_table(self._build_snapshot())
 
-            # 如果只剩一人或无人可行动，跳过下注
-            if self.only_one_active() or len(self._active_players()) <= 1:
+                # 如果只剩一人或无人可行动，跳过下注
+                if self.only_one_active() or len(self._active_players()) <= 1:
+                    # 重置 current_bet 为下一轮准备
+                    for p in self.players:
+                        p.current_bet = 0
+                    continue
+
+                # 创建下注轮
+                self._run_betting_round(stage, agents, renderer)
+
                 # 重置 current_bet 为下一轮准备
                 for p in self.players:
                     p.current_bet = 0
-                continue
 
-            # 创建下注轮
-            self._run_betting_round(stage, agents, renderer)
-
-            # 重置 current_bet 为下一轮准备
-            for p in self.players:
-                p.current_bet = 0
-
-            if self.only_one_active():
-                break
+                if self.only_one_active():
+                    break
+        finally:
+            if renderer and hasattr(renderer, 'stop_live'):
+                renderer.stop_live()
 
         # 4. 摊牌与分配
         hand_ranks, showdown_entries = self._do_showdown()
         contributions = {p.player_id: p.total_contribution for p in self.players}
         folded = {p.player_id for p in self.players if p.status == PlayerStatus.FOLDED}
-        pots = compute_side_pots(contributions, folded)
 
-        if hand_ranks:
-            seat_order = [p.player_id for p in self.players]
-            payout = distribute_pots(pots, hand_ranks, seat_order)
-        else:
-            # 所有人弃牌，最后一人赢
-            last_standing = self._not_folded_players()
+        last_standing = self._not_folded_players()
+        if len(last_standing) <= 1 and not hand_ranks:
+            # 仅剩一人，直接获得全部底池，跳过 compute_side_pots
+            total_pot = sum(contributions.values())
             if last_standing:
-                total_pot = sum(p.amount for p in pots)
                 payout = {last_standing[0].player_id: total_pot}
             else:
                 payout = {}
+        else:
+            pots = compute_side_pots(contributions, folded)
+            if hand_ranks:
+                seat_order = [p.player_id for p in self.players]
+                payout = distribute_pots(pots, hand_ranks, seat_order)
+            else:
+                total_pot = sum(p.amount for p in pots)
+                if last_standing:
+                    payout = {last_standing[0].player_id: total_pot}
+                else:
+                    payout = {}
 
         # 应用赢利到筹码
         for pid, amount in payout.items():
@@ -423,13 +429,9 @@ class HandEngine:
             seats=seats,
             current_bet=max(s.current_bet for s in seats),
             big_blind=self.config.big_blind,
+            start_index=start_idx,
+            bb_player_id=self._get_bb_player_id() if stage == Stage.PRE_FLOP else None,
         )
-        br._action_idx = start_idx
-
-        # Pre-flop 特殊：大盲已下注但未"行动"，需要给大盲一次行动机会
-        if stage == Stage.PRE_FLOP:
-            # 标记已下盲注的玩家为"未行动"（盲注不算行动）
-            pass
 
         while not br.is_round_complete():
             seat = br.next_to_act()
@@ -439,9 +441,10 @@ class HandEngine:
             # 同步 BettingRound 的合法动作到 VisibleGameState
             player = next(p for p in self.players if p.player_id == seat.player_id)
 
-            # 更新 visible_state 中的合法动作
-            vs = self.visible_state_for(seat.player_id)
+            # 通过 BettingRound 获取合法动作并注入 visible_state
             vs_legal = br.legal_actions(seat.player_id)
+            vs = self.visible_state_for(seat.player_id, legal_actions=vs_legal)
+            # 修正 call_amount 和 min_raise_to 使用 BettingRound 的精确值
             vs = VisibleGameState(
                 viewer_player_id=vs.viewer_player_id,
                 stage=vs.stage,
@@ -463,7 +466,17 @@ class HandEngine:
 
             # 调用 Agent 决策
             agent = agents[seat.player_id]
-            action = agent.decide(vs)
+            # 人类玩家行动时暂停 Live 避免与 input() 冲突
+            is_human = getattr(agent, 'agent_type', '') == 'human'
+            if is_human and renderer and hasattr(renderer, 'stop_live'):
+                renderer.stop_live()
+            if hasattr(agent, 'decide_with_display'):
+                _console = getattr(renderer, 'console', None) if renderer else None
+                action = agent.decide_with_display(vs, console=_console)
+            else:
+                action = agent.decide(vs)
+            if is_human and renderer and hasattr(renderer, 'start_live'):
+                renderer.start_live()
 
             # 应用动作到 BettingRound
             delta = br.apply_action(
@@ -482,6 +495,13 @@ class HandEngine:
             # 渲染
             if renderer:
                 renderer.render_table(self._build_snapshot())
+
+    def _get_bb_player_id(self) -> str | None:
+        """获取大盲玩家 ID"""
+        for p in self.players:
+            if p.is_big_blind and p.status == PlayerStatus.ACTIVE:
+                return p.player_id
+        return None
 
     def _get_start_index(self, stage: str) -> int:
         """获取下注轮的起始行动位置索引。
@@ -543,6 +563,7 @@ class HandEngine:
             hand_ranks[p.player_id] = hr
             entries.append(ShowdownEntry(
                 player_id=p.player_id,
+                name=p.name,
                 hole_cards=[c.to_code() for c in p.hole_cards],
                 best_hand=[c.to_code() for c in hr.best_five],
                 hand_category=hr.category.name,
