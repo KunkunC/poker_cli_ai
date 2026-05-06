@@ -143,3 +143,26 @@ pytest tests/test_account_store.py -v
 ## 许可证
 
 MIT License
+
+## v2 变更日志
+
+### Bug 修复
+- Stage 枚举在牌桌标题中正确显示（不再显示 `Stage.PRE_FLOP`）
+- Pre-Flop 大盲 Option：所有人 limp 后 BB 获得额外行动机会
+- 账号余额与牌局筹码联动，每手结束后自动更新
+- 渲染切换为 `rich.live.Live` 原地刷新，消除终端滚动
+- 摊牌区和赢家提示显示玩家名称而非 player_id
+- `visible_state_for` 合法动作由 BettingRound 精确注入
+- `compute_side_pots` 边界修复（eligible 为空时正确归并）
+- `BettingRound` 封装修复，不再直接修改私有字段
+- Rule AI 蒙特卡洛模拟多对手，胜率估算更准确
+- 回放 UI 全面使用玩家名称 + 彩色底牌渲染
+
+### 体验升级
+- AI 思考动画（spinner + 耗时显示）
+- 局间准备确认（筹码条形图 + 剩余手数 + Enter/q 交互）
+- 牌面颜色增强（红心/方块红色，黑桃/梅花白色）
+
+### 功能落地
+- Anthropic Claude API 调用路径（`anthropic` SDK）
+- LLM persona UI 配置（5 种预设风格可选）
