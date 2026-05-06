@@ -207,6 +207,7 @@ def _run_game_loop(
     human_account_id: str | None,
     start_hand: int = 1,
     dealer_index: int = 0,
+    thinking_config=None,
 ) -> None:
     """执行牌局主循环。
 
@@ -247,6 +248,7 @@ def _run_game_loop(
             deck=Deck(),
             hand_no=hand_no,
             dealer_index=current_dealer,
+            thinking_config=thinking_config,
         )
 
         record = engine.play_hand(agents=agents, renderer=renderer)
@@ -434,6 +436,17 @@ def cmd_new() -> None:
             else:
                 personas.append(PRESET_PERSONAS[choice - 1][0])
 
+    # 3.6 AI 思考内容展示配置
+    from poker_cli_ai.storage.models import ThinkingConfig
+    show_ai_reason = True
+    if llm_ai_count > 0 or rule_ai_count > 0:
+        console.print("\n是否展示 AI 的思考内容（策略说明）？")
+        console.print("  [1] 是（可看到 AI 决策理由，但会暴露信息）")
+        console.print("  [2] 否（只显示动作，不显示理由）")
+        reason_choice = prompt_int("请选择（默认 2）: ", default=2, min_val=1, max_val=2)
+        show_ai_reason = reason_choice == 1
+    thinking_cfg = ThinkingConfig(enabled=True, show_reason=show_ai_reason)
+
     # 4. 创建 GameConfig
     now = datetime.now(timezone.utc)
     game_id = f"game_{now.strftime('%Y%m%d_%H%M%S')}"
@@ -479,6 +492,7 @@ def cmd_new() -> None:
         human_account_id=human_account_id,
         start_hand=1,
         dealer_index=0,
+        thinking_config=thinking_cfg,
     )
 
 

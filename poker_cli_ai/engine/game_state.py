@@ -121,6 +121,7 @@ class HandEngine:
     community_cards: list[Card] = field(default_factory=list)
     action_history: list[PlayerAction] = field(default_factory=list)
     stage: str = Stage.PRE_FLOP
+    thinking_config: object | None = None
 
     # ──────────────────────────────────────────
     # 盲注与庄家
@@ -472,7 +473,8 @@ class HandEngine:
                 renderer.stop_live()
             if hasattr(agent, 'decide_with_display'):
                 _console = getattr(renderer, 'console', None) if renderer else None
-                action = agent.decide_with_display(vs, console=_console)
+                action = agent.decide_with_display(vs, console=_console,
+                                                   thinking_config=self.thinking_config)
             else:
                 action = agent.decide(vs)
             if is_human and renderer and hasattr(renderer, 'start_live'):

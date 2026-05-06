@@ -44,7 +44,9 @@ class PlayerAgent(ABC):
 
         from poker_cli_ai.cli.thinking import ThinkingDisplay
         min_delay = thinking_config.min_delay if thinking_config else 0.8
+        show_reason = thinking_config.show_reason if thinking_config else True
         with ThinkingDisplay(self.name, self.agent_type, console, min_delay) as display:
             action = self.decide(visible_state)
-            display.show_decision(action.action, action.amount, action.reason or "")
+            reason = action.reason if show_reason else ""
+            display.show_decision(action.action, action.amount, reason)
         return action
